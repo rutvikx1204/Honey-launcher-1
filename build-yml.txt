@@ -1,0 +1,1101 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create project files
+        run: |
+          cat > settings.gradle.kts <<'HONEY_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "HoneyLauncher"
+          include(":app")
+          HONEY_EOF
+          cat > build.gradle.kts <<'HONEY_EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          HONEY_EOF
+          mkdir -p app
+          cat > app/build.gradle.kts <<'HONEY_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.compasswall"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.honeylauncher"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          HONEY_EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'HONEY_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="false"
+                  android:label="Honey Launcher"
+                  android:icon="@android:drawable/ic_menu_compass">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:stateNotNeeded="true"
+                      android:screenOrientation="portrait"
+                      android:windowSoftInputMode="adjustPan"
+                      android:theme="@android:style/Theme.Wallpaper.NoTitleBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+              </application>
+          </manifest>
+          HONEY_EOF
+          mkdir -p app/src/main/java/com/example/compasswall
+          cat > app/src/main/java/com/example/compasswall/MainActivity.kt <<'HONEY_EOF'
+          package com.example.compasswall
+
+          import android.animation.ValueAnimator
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.content.SharedPreferences
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.ColorMatrix
+          import android.graphics.ColorMatrixColorFilter
+          import android.graphics.Paint
+          import android.graphics.Typeface
+          import android.graphics.drawable.ColorDrawable
+          import android.graphics.drawable.Drawable
+          import android.graphics.drawable.GradientDrawable
+          import android.media.AudioManager
+          import android.net.Uri
+          import android.os.BatteryManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.text.Editable
+          import android.text.InputType
+          import android.text.TextUtils
+          import android.text.TextWatcher
+          import android.view.Gravity
+          import android.view.KeyEvent
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.animation.DecelerateInterpolator
+          import android.view.animation.OvershootInterpolator
+          import android.view.inputmethod.InputMethodManager
+          import android.widget.BaseAdapter
+          import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.GridView
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.Calendar
+          import java.util.Locale
+          import kotlin.concurrent.thread
+          import kotlin.math.abs
+          import kotlin.math.hypot
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.roundToInt
+
+          class AppItem(val label: String, val pkg: String, val cls: String, val icon: Drawable) {
+              fun newIcon(): Drawable = icon.constantState?.newDrawable()?.mutate() ?: icon
+          }
+
+          /** Text drawn sideways (reads bottom to top). */
+          class VText(ctx: Context, var text: String, sizeSp: Float, bold: Boolean) : View(ctx) {
+              val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              init {
+                  paint.color = Color.WHITE
+                  paint.textSize = sizeSp * ctx.resources.displayMetrics.scaledDensity
+                  paint.typeface = if (bold) Typeface.create("sans-serif-condensed", Typeface.BOLD)
+                  else Typeface.create("sans-serif", Typeface.NORMAL)
+              }
+
+              fun set(t: String) {
+                  text = t
+                  requestLayout()
+                  invalidate()
+              }
+
+              override fun onMeasure(w: Int, h: Int) {
+                  val fm = paint.fontMetrics
+                  setMeasuredDimension((fm.descent - fm.ascent).toInt() + 4, paint.measureText(text).toInt() + 4)
+              }
+
+              override fun onDraw(c: Canvas) {
+                  val fm = paint.fontMetrics
+                  c.save()
+                  c.translate(0f, height.toFloat())
+                  c.rotate(-90f)
+                  c.drawText(text, 2f, -fm.ascent + 2f, paint)
+                  c.restore()
+              }
+          }
+
+          /** Honeycomb bubble panel: drag to pan, bubbles shrink towards the edges. */
+          class HoneyPanel(ctx: Context, private val onOpen: (AppItem) -> Unit) : FrameLayout(ctx) {
+              private val d = ctx.resources.displayMetrics.density
+              private val sp = 56f * d
+              private val size = (46f * d).toInt()
+              private val items = ArrayList<AppItem>()
+              private val bubbles = ArrayList<View>()
+              private val pos = ArrayList<FloatArray>()
+              private var ox = 0f
+              private var oy = 0f
+              private var lx = 0f
+              private var ly = 0f
+              private var moved = false
+              private var f = 1f
+              private var extent = 1f
+
+              init {
+                  val bg = GradientDrawable()
+                  bg.setColor(0xF2121216.toInt())
+                  val r = 28f * d
+                  bg.cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+                  background = bg
+                  val t = TextView(ctx)
+                  t.text = "HONEY APPS"
+                  t.setTextColor(0x8CFFFFFF.toInt())
+                  t.textSize = 8f
+                  t.letterSpacing = 0.3f
+                  val lp = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                  lp.bottomMargin = (16f * d).toInt()
+                  addView(t, lp)
+              }
+
+              fun bind(list: List<AppItem>) {
+                  for (b in bubbles) removeView(b)
+                  bubbles.clear()
+                  pos.clear()
+                  items.clear()
+                  val dirs = arrayOf(intArrayOf(1, 0), intArrayOf(1, -1), intArrayOf(0, -1),
+                      intArrayOf(-1, 0), intArrayOf(-1, 1), intArrayOf(0, 1))
+                  val slots = ArrayList<IntArray>()
+                  slots.add(intArrayOf(0, 0))
+                  var ring = 1
+                  while (slots.size < list.size && ring <= 5) {
+                      var q = -ring
+                      var r = ring
+                      for (i in 0 until 6) {
+                          for (j in 0 until ring) {
+                              slots.add(intArrayOf(q, r))
+                              q += dirs[i][0]
+                              r += dirs[i][1]
+                          }
+                      }
+                      ring++
+                  }
+                  val n = min(list.size, slots.size)
+                  for (i in 0 until n) {
+                      val a = list[i]
+                      val iv = ImageView(context)
+                      val bgc = GradientDrawable()
+                      bgc.shape = GradientDrawable.OVAL
+                      bgc.setColor(Color.HSVToColor(floatArrayOf((i * 23 % 360).toFloat(), 0.45f, 0.30f)))
+                      iv.background = bgc
+                      val pad = (9f * d).toInt()
+                      iv.setPadding(pad, pad, pad, pad)
+                      iv.setImageDrawable(a.newIcon())
+                      addView(iv, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+                      bubbles.add(iv)
+                      items.add(a)
+                      val sq = slots[i][0]
+                      val sr = slots[i][1]
+                      pos.add(floatArrayOf(sp * (sq + sr / 2f), sp * 0.866f * sr))
+                  }
+                  extent = sp * max(1, ring - 1)
+                  ox = 0f
+                  oy = 0f
+                  f = 1f
+                  applyPos()
+              }
+
+              private fun applyPos() {
+                  for (i in bubbles.indices) {
+                      val x = pos[i][0] + ox
+                      val y = pos[i][1] + oy
+                      val dist = hypot(x, y)
+                      val sc = max(0.3f, 1.05f - dist / (200f * d)) * f
+                      val v = bubbles[i]
+                      v.translationX = x
+                      v.translationY = y
+                      v.scaleX = sc
+                      v.scaleY = sc
+                  }
+              }
+
+              fun popIn() {
+                  ox = 0f
+                  oy = 0f
+                  val va = ValueAnimator.ofFloat(0f, 1f)
+                  va.duration = 550
+                  va.interpolator = OvershootInterpolator(1.2f)
+                  va.addUpdateListener {
+                      f = it.animatedValue as Float
+                      applyPos()
+                  }
+                  va.start()
+              }
+
+              private fun hit(px: Float, py: Float) {
+                  val cx = width / 2f
+                  val cy = height / 2f
+                  for (i in bubbles.indices.reversed()) {
+                      val v = bubbles[i]
+                      val bx = cx + v.translationX
+                      val by = cy + v.translationY
+                      if (hypot(px - bx, py - by) < size / 2f * v.scaleX) {
+                          onOpen(items[i])
+                          return
+                      }
+                  }
+              }
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  when (e.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          lx = e.x
+                          ly = e.y
+                          moved = false
+                      }
+                      MotionEvent.ACTION_MOVE -> {
+                          val dx = e.x - lx
+                          val dy = e.y - ly
+                          if (!moved && hypot(dx, dy) > 8f * d) moved = true
+                          if (moved) {
+                              val lim = extent * 0.9f
+                              ox = (ox + dx).coerceIn(-lim, lim)
+                              oy = (oy + dy).coerceIn(-lim, lim)
+                              lx = e.x
+                              ly = e.y
+                              applyPos()
+                          }
+                      }
+                      MotionEvent.ACTION_UP -> {
+                          if (!moved) hit(e.x, e.y)
+                      }
+                  }
+                  return true
+              }
+          }
+
+          class MainActivity : Activity() {
+              private val S_HOME = 0
+              private val S_DRAWER = 1
+              private val S_HONEY = 2
+              private val S_LOCK = 3
+              private var state = S_LOCK
+              private var needLock = true
+
+              private var apps: List<AppItem> = emptyList()
+              private var appsAt = 0L
+              private var insetTop = 0
+              private var insetBottom = 0
+              private var honeyW = 0
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var prefs: SharedPreferences
+
+              private lateinit var root: Root
+              private lateinit var home: FrameLayout
+              private lateinit var iconsBox: LinearLayout
+              private lateinit var infoTv: TextView
+              private lateinit var dayV: VText
+              private lateinit var greetTv: TextView
+              private lateinit var drawer: FrameLayout
+              private lateinit var grid: GridView
+              private lateinit var search: EditText
+              private lateinit var adapter: AppAdapter
+              private lateinit var scrim: View
+              private lateinit var honey: HoneyPanel
+              private lateinit var lock: FrameLayout
+              private lateinit var lockBat: TextView
+              private lateinit var lockTime: VText
+              private lateinit var lockDate: VText
+
+              private var wDesc = "--"
+              private var wMax: Int? = null
+              private var wMin: Int? = null
+              private var wHum: Int? = null
+              private var weatherAt = 0L
+
+              private val ONES = arrayOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+                  "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+                  "seventeen", "eighteen", "nineteen")
+              private val TENS = arrayOf("", "", "twenty", "thirty", "forty", "fifty")
+
+              private val screenOff = object : BroadcastReceiver() {
+                  override fun onReceive(c: Context, i: Intent) {
+                      needLock = true
+                  }
+              }
+
+              private val ticker = object : Runnable {
+                  override fun run() {
+                      updateClock()
+                      updateLock()
+                      handler.postDelayed(this, 20000)
+                  }
+              }
+
+              inner class Root(ctx: Context) : FrameLayout(ctx) {
+                  private var x0 = 0f
+                  private var y0 = 0f
+                  override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                      if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                          x0 = ev.x
+                          y0 = ev.y
+                      } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                          onSwipe(x0, y0, ev.x - x0, ev.y - y0)
+                      }
+                      return super.dispatchTouchEvent(ev)
+                  }
+              }
+
+              inner class AppAdapter : BaseAdapter() {
+                  var data: List<AppItem> = emptyList()
+                  override fun getCount() = data.size
+                  override fun getItem(position: Int): Any = data[position]
+                  override fun getItemId(position: Int) = position.toLong()
+                  override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                      val a = data[position]
+                      val ll = LinearLayout(this@MainActivity)
+                      ll.orientation = LinearLayout.VERTICAL
+                      ll.gravity = Gravity.CENTER_HORIZONTAL
+                      val iv = ImageView(this@MainActivity)
+                      iv.setPadding(dp(10), dp(10), dp(10), dp(10))
+                      val ring = GradientDrawable()
+                      ring.shape = GradientDrawable.OVAL
+                      ring.setColor(0x0DFFFFFF)
+                      ring.setStroke(dp(1), 0x59FFFFFF)
+                      iv.background = ring
+                      iv.setImageDrawable(a.newIcon())
+                      iv.colorFilter = gray()
+                      ll.addView(iv, LinearLayout.LayoutParams(dp(50), dp(50)))
+                      val tv = TextView(this@MainActivity)
+                      tv.text = (if (lockedSet().contains(a.pkg)) "\uD83D\uDD12 " else "") + a.label
+                      tv.setTextColor(Color.WHITE)
+                      tv.textSize = 9.5f
+                      tv.maxLines = 1
+                      tv.ellipsize = TextUtils.TruncateAt.END
+                      tv.gravity = Gravity.CENTER
+                      val tlp = LinearLayout.LayoutParams(-1, -2)
+                      tlp.topMargin = dp(5)
+                      ll.addView(tv, tlp)
+                      ll.translationY = when (position % 4) {
+                          1 -> dp(14).toFloat()
+                          2 -> dp(-4).toFloat()
+                          3 -> dp(18).toFloat()
+                          else -> 0f
+                      }
+                      return ll
+                  }
+              }
+
+              // ---------- helpers ----------
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+              private fun lp(w: Int, h: Int, g: Int = Gravity.NO_GRAVITY) = FrameLayout.LayoutParams(w, h, g)
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+              private fun gray() = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+              private fun words(n: Int): String =
+                  if (n < 20) ONES[n] else TENS[n / 10] + (if (n % 10 != 0) " " + ONES[n % 10] else "")
+
+              private fun rounded(color: Int, r: Float): GradientDrawable {
+                  val g = GradientDrawable()
+                  g.setColor(color)
+                  g.cornerRadius = r
+                  return g
+              }
+
+              // ---------- lifecycle ----------
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  prefs = getSharedPreferences("honey", MODE_PRIVATE)
+                  window.statusBarColor = Color.TRANSPARENT
+                  window.navigationBarColor = Color.TRANSPARENT
+                  window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                      View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                  root = Root(this)
+                  root.setOnApplyWindowInsetsListener { _, ins ->
+                      insetTop = ins.systemWindowInsetTop
+                      insetBottom = ins.systemWindowInsetBottom
+                      applyInsets()
+                      ins
+                  }
+                  val dim = View(this)
+                  dim.setBackgroundColor(0x55000000)
+                  root.addView(dim, lp(-1, -1))
+                  buildHome()
+                  buildDrawer()
+                  buildLock()
+                  buildHoney()
+                  setContentView(root)
+                  val f = IntentFilter(Intent.ACTION_SCREEN_OFF)
+                  if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, f, Context.RECEIVER_NOT_EXPORTED)
+                  else registerReceiver(screenOff, f)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (apps.isEmpty() || System.currentTimeMillis() - appsAt > 20000) {
+                      loadApps()
+                      refreshApps()
+                  }
+                  if (needLock) {
+                      needLock = false
+                      showLock()
+                  }
+                  handler.removeCallbacks(ticker)
+                  handler.post(ticker)
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  handler.removeCallbacks(ticker)
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  try {
+                      unregisterReceiver(screenOff)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              override fun onNewIntent(intent: Intent?) {
+                  super.onNewIntent(intent)
+                  if (state == S_DRAWER) closeDrawer() else if (state == S_HONEY) closeHoney()
+              }
+
+              override fun onBackPressed() {
+                  if (state == S_DRAWER) closeDrawer() else if (state == S_HONEY) closeHoney()
+              }
+
+              private fun applyInsets() {
+                  home.setPadding(0, insetTop, 0, insetBottom)
+                  lock.setPadding(0, insetTop, 0, insetBottom)
+                  drawer.setPadding(0, insetTop, 0, insetBottom)
+              }
+
+              // ---------- build UI ----------
+              private fun buildHome() {
+                  home = FrameLayout(this)
+                  root.addView(home, lp(-1, -1))
+
+                  infoTv = TextView(this)
+                  infoTv.setTextColor(Color.WHITE)
+                  infoTv.textSize = 9f
+                  infoTv.typeface = Typeface.DEFAULT_BOLD
+                  infoTv.letterSpacing = 0.12f
+                  infoTv.gravity = Gravity.END
+                  infoTv.setLineSpacing(0f, 1.5f)
+                  val ilp = lp(-2, -2, Gravity.TOP or Gravity.END)
+                  ilp.topMargin = dp(44)
+                  ilp.rightMargin = dp(18)
+                  home.addView(infoTv, ilp)
+
+                  val today = LinearLayout(this)
+                  today.orientation = LinearLayout.HORIZONTAL
+                  val scr = VText(this, "Today\u2019s", 15f, false)
+                  scr.paint.typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                  dayV = VText(this, "TUE", 74f, true)
+                  val slp = LinearLayout.LayoutParams(-2, -2)
+                  slp.rightMargin = dp(6)
+                  slp.topMargin = dp(6)
+                  today.addView(scr, slp)
+                  today.addView(dayV, LinearLayout.LayoutParams(-2, -2))
+                  val tlp = lp(-2, -2, Gravity.TOP or Gravity.START)
+                  tlp.topMargin = dp(100)
+                  tlp.leftMargin = dp(20)
+                  home.addView(today, tlp)
+
+                  iconsBox = LinearLayout(this)
+                  iconsBox.orientation = LinearLayout.VERTICAL
+                  val blp = lp(-2, -2, Gravity.BOTTOM or Gravity.START)
+                  blp.leftMargin = dp(20)
+                  blp.bottomMargin = dp(100)
+                  home.addView(iconsBox, blp)
+
+                  val gb = LinearLayout(this)
+                  gb.orientation = LinearLayout.VERTICAL
+                  greetTv = TextView(this)
+                  greetTv.setTextColor(Color.WHITE)
+                  greetTv.textSize = 13f
+                  greetTv.typeface = Typeface.DEFAULT_BOLD
+                  greetTv.letterSpacing = 0.15f
+                  val sub = TextView(this)
+                  sub.text = "HONEY LAUNCHER"
+                  sub.setTextColor(0x99FFFFFF.toInt())
+                  sub.textSize = 8f
+                  sub.letterSpacing = 0.12f
+                  gb.addView(greetTv)
+                  gb.addView(sub)
+                  val glp = lp(-2, -2, Gravity.BOTTOM or Gravity.START)
+                  glp.leftMargin = dp(20)
+                  glp.bottomMargin = dp(36)
+                  home.addView(gb, glp)
+
+                  val hint = TextView(this)
+                  hint.text = "\u2303 swipe up"
+                  hint.setTextColor(0x8CFFFFFF.toInt())
+                  hint.textSize = 9f
+                  val hlp = lp(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                  hlp.bottomMargin = dp(10)
+                  home.addView(hint, hlp)
+
+                  val edgeBox = FrameLayout(this)
+                  val bar = View(this)
+                  bar.background = rounded(0x66FFFFFF, dp(2).toFloat())
+                  val barLp = lp(dp(4), dp(64), Gravity.END or Gravity.CENTER_VERTICAL)
+                  barLp.rightMargin = dp(2)
+                  edgeBox.addView(bar, barLp)
+                  edgeBox.setOnClickListener { openHoney() }
+                  home.addView(edgeBox, lp(dp(24), dp(110), Gravity.END or Gravity.CENTER_VERTICAL))
+              }
+
+              private fun buildDrawer() {
+                  drawer = FrameLayout(this)
+                  drawer.setBackgroundColor(0xF50C0C0F.toInt())
+                  drawer.visibility = View.GONE
+                  root.addView(drawer, lp(-1, -1))
+
+                  val col = LinearLayout(this)
+                  col.orientation = LinearLayout.VERTICAL
+                  col.setPadding(dp(16), dp(34), dp(16), 0)
+                  drawer.addView(col, lp(-1, -1))
+
+                  val grab = View(this)
+                  grab.background = rounded(0xFF555555.toInt(), dp(2).toFloat())
+                  val glp = LinearLayout.LayoutParams(dp(36), dp(4))
+                  glp.gravity = Gravity.CENTER_HORIZONTAL
+                  glp.bottomMargin = dp(12)
+                  col.addView(grab, glp)
+
+                  search = EditText(this)
+                  search.hint = "Search apps"
+                  search.setHintTextColor(0x88FFFFFF.toInt())
+                  search.setTextColor(Color.WHITE)
+                  search.textSize = 14f
+                  search.background = null
+                  search.setSingleLine()
+                  search.setPadding(dp(2), dp(8), dp(2), dp(8))
+                  col.addView(search, LinearLayout.LayoutParams(-1, -2))
+                  val ul = View(this)
+                  ul.setBackgroundColor(0xFF333333.toInt())
+                  col.addView(ul, LinearLayout.LayoutParams(-1, dp(1)))
+
+                  val row = LinearLayout(this)
+                  row.gravity = Gravity.CENTER_VERTICAL
+                  val l1 = View(this)
+                  l1.setBackgroundColor(0x80FFFFFF.toInt())
+                  val l2 = View(this)
+                  l2.setBackgroundColor(0x80FFFFFF.toInt())
+                  val at = TextView(this)
+                  at.text = "APPS"
+                  at.setTextColor(0x99FFFFFF.toInt())
+                  at.textSize = 8f
+                  at.letterSpacing = 0.3f
+                  at.setPadding(dp(8), 0, dp(8), 0)
+                  row.addView(l1, LinearLayout.LayoutParams(0, dp(1), 1f))
+                  row.addView(at)
+                  row.addView(l2, LinearLayout.LayoutParams(0, dp(1), 1f))
+                  val rlp = LinearLayout.LayoutParams(-1, -2)
+                  rlp.topMargin = dp(14)
+                  rlp.bottomMargin = dp(6)
+                  col.addView(row, rlp)
+
+                  grid = GridView(this)
+                  grid.numColumns = 4
+                  grid.verticalSpacing = dp(10)
+                  grid.stretchMode = GridView.STRETCH_COLUMN_WIDTH
+                  grid.selector = ColorDrawable(Color.TRANSPARENT)
+                  grid.overScrollMode = View.OVER_SCROLL_NEVER
+                  grid.isVerticalScrollBarEnabled = false
+                  grid.setPadding(0, dp(8), 0, dp(24))
+                  grid.clipToPadding = false
+                  adapter = AppAdapter()
+                  grid.adapter = adapter
+                  grid.setOnItemClickListener { _, _, p, _ -> launch(adapter.data[p]) }
+                  grid.setOnItemLongClickListener { _, _, p, _ ->
+                      menu(adapter.data[p])
+                      true
+                  }
+                  col.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
+
+                  search.addTextChangedListener(object : TextWatcher {
+                      override fun afterTextChanged(s: Editable?) {
+                          filter(s.toString())
+                      }
+
+                      override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                      override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                  })
+              }
+
+              private fun buildLock() {
+                  lock = FrameLayout(this)
+                  lock.setBackgroundColor(0xFF0B0B0D.toInt())
+                  root.addView(lock, lp(-1, -1))
+
+                  lockBat = TextView(this)
+                  lockBat.setTextColor(Color.WHITE)
+                  lockBat.textSize = 10f
+                  val b = lp(-2, -2, Gravity.TOP or Gravity.START)
+                  b.topMargin = dp(60)
+                  b.leftMargin = dp(30)
+                  lock.addView(lockBat, b)
+
+                  val row = LinearLayout(this)
+                  row.gravity = Gravity.CENTER_VERTICAL
+                  val t = TextView(this)
+                  t.text = "Media controls"
+                  t.setTextColor(0x99FFFFFF.toInt())
+                  t.textSize = 10f
+                  row.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
+                  val pp = TextView(this)
+                  pp.text = "\u23EF"
+                  pp.setTextColor(Color.WHITE)
+                  pp.textSize = 20f
+                  pp.setPadding(dp(10), dp(8), dp(10), dp(8))
+                  pp.setOnClickListener { media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+                  val nx = TextView(this)
+                  nx.text = "\u23ED"
+                  nx.setTextColor(Color.WHITE)
+                  nx.textSize = 20f
+                  nx.setPadding(dp(10), dp(8), dp(10), dp(8))
+                  nx.setOnClickListener { media(KeyEvent.KEYCODE_MEDIA_NEXT) }
+                  row.addView(pp)
+                  row.addView(nx)
+                  val r = lp(-1, -2, Gravity.TOP)
+                  r.topMargin = dp(96)
+                  r.leftMargin = dp(30)
+                  r.rightMargin = dp(24)
+                  lock.addView(row, r)
+
+                  lockTime = VText(this, "00:00", 22f, true)
+                  val a = lp(-2, -2, Gravity.BOTTOM or Gravity.START)
+                  a.leftMargin = dp(24)
+                  a.bottomMargin = dp(34)
+                  lock.addView(lockTime, a)
+                  lockDate = VText(this, "", 9f, false)
+                  lockDate.paint.letterSpacing = 0.2f
+                  val c = lp(-2, -2, Gravity.BOTTOM or Gravity.START)
+                  c.leftMargin = dp(54)
+                  c.bottomMargin = dp(34)
+                  lock.addView(lockDate, c)
+
+                  val h = TextView(this)
+                  h.text = "\u2303 swipe up"
+                  h.setTextColor(0x80FFFFFF.toInt())
+                  h.textSize = 9f
+                  val hl = lp(-2, -2, Gravity.BOTTOM or Gravity.END)
+                  hl.bottomMargin = dp(12)
+                  hl.rightMargin = dp(18)
+                  lock.addView(h, hl)
+              }
+
+              private fun buildHoney() {
+                  scrim = View(this)
+                  scrim.setBackgroundColor(0x8C000000.toInt())
+                  scrim.visibility = View.GONE
+                  scrim.alpha = 0f
+                  scrim.setOnClickListener { closeHoney() }
+                  root.addView(scrim, lp(-1, -1))
+                  honey = HoneyPanel(this) { launch(it) }
+                  honey.visibility = View.GONE
+                  honeyW = (resources.displayMetrics.widthPixels * 0.84f).toInt()
+                  root.addView(honey, lp(honeyW, -1, Gravity.END))
+              }
+
+              // ---------- apps ----------
+              private fun loadApps() {
+                  val pm = packageManager
+                  val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  val list = pm.queryIntentActivities(i, 0)
+                  apps = list.filter { it.activityInfo.packageName != packageName }
+                      .map { AppItem(it.loadLabel(pm).toString(), it.activityInfo.packageName, it.activityInfo.name, it.loadIcon(pm)) }
+                      .sortedBy { it.label.lowercase() }
+                  appsAt = System.currentTimeMillis()
+              }
+
+              private fun refreshApps() {
+                  buildHomeIcons()
+                  filter(search.text.toString())
+                  val fp = favs()
+                  honey.bind(apps.sortedBy { if (fp.contains(it.pkg)) 0 else 1 })
+              }
+
+              private fun filter(q: String) {
+                  val s = q.lowercase().trim()
+                  adapter.data = apps.filter { it.label.lowercase().contains(s) }
+                  adapter.notifyDataSetChanged()
+              }
+
+              private fun favs(): MutableList<String> {
+                  val s = prefs.getString("fav", null)
+                  if (s != null) return s.split("|").filter { it.isNotEmpty() }.toMutableList()
+                  val keys = listOf("phone", "message", "camera", "settings", "gallery", "photos",
+                      "chrome", "browser", "clock", "calculator", "notes")
+                  val out = ArrayList<String>()
+                  for (k in keys) {
+                      val a = apps.firstOrNull { it.label.lowercase().contains(k) && !out.contains(it.pkg) }
+                      if (a != null) out.add(a.pkg)
+                  }
+                  return out.take(9).toMutableList()
+              }
+
+              private fun lockedSet(): HashSet<String> =
+                  HashSet<String>(prefs.getStringSet("locked", null) ?: emptySet<String>())
+
+              private fun buildHomeIcons() {
+                  iconsBox.removeAllViews()
+                  val fl = favs().mapNotNull { p -> apps.firstOrNull { it.pkg == p } }.take(9)
+                  var row: LinearLayout? = null
+                  for ((i, a) in fl.withIndex()) {
+                      if (i % 3 == 0) {
+                          row = LinearLayout(this)
+                          row.orientation = LinearLayout.HORIZONTAL
+                          val rlp = LinearLayout.LayoutParams(-2, -2)
+                          rlp.bottomMargin = dp(20)
+                          iconsBox.addView(row, rlp)
+                      }
+                      val iv = ImageView(this)
+                      iv.setImageDrawable(a.newIcon())
+                      iv.colorFilter = gray()
+                      iv.setOnClickListener { launch(a) }
+                      iv.setOnLongClickListener {
+                          menu(a)
+                          true
+                      }
+                      val p = LinearLayout.LayoutParams(dp(34), dp(34))
+                      p.rightMargin = dp(22)
+                      row!!.addView(iv, p)
+                  }
+              }
+
+              private fun launch(a: AppItem) {
+                  if (lockedSet().contains(a.pkg)) askPin("Unlock ${a.label}") { start(a) } else start(a)
+              }
+
+              private fun start(a: AppItem) {
+                  try {
+                      val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(a.pkg, a.cls)
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                      startActivity(i)
+                  } catch (e: Exception) {
+                      toast("App khul nahi paya")
+                  }
+                  if (lock.visibility == View.VISIBLE) lock.visibility = View.GONE
+                  if (state == S_DRAWER) closeDrawer() else if (state == S_HONEY) closeHoney()
+              }
+
+              private fun askPin(title: String, ok: () -> Unit) {
+                  val saved = prefs.getString("pin", null)
+                  val et = EditText(this)
+                  et.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                  et.hint = if (saved == null) "Naya PIN (kam se kam 4 digit)" else "PIN"
+                  AlertDialog.Builder(this)
+                      .setTitle(if (saved == null) "PIN set karo" else title)
+                      .setView(et)
+                      .setPositiveButton("OK") { _, _ ->
+                          val t = et.text.toString()
+                          if (saved == null) {
+                              if (t.length >= 4) {
+                                  prefs.edit().putString("pin", t).apply()
+                                  ok()
+                              } else toast("Kam se kam 4 digit")
+                          } else if (t == saved) ok() else toast("Galat PIN")
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun menu(a: AppItem) {
+                  val locked = lockedSet().contains(a.pkg)
+                  val fav = favs().contains(a.pkg)
+                  val opts = arrayOf(
+                      if (locked) "PIN lock hatao" else "PIN lock lagao",
+                      if (fav) "Home se hatao" else "Home pe lagao",
+                      "App info"
+                  )
+                  AlertDialog.Builder(this).setTitle(a.label).setItems(opts) { _, w ->
+                      when (w) {
+                          0 -> askPin("PIN daalo") { toggleLock(a.pkg) }
+                          1 -> toggleFav(a.pkg)
+                          2 -> startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                              Uri.parse("package:" + a.pkg)))
+                      }
+                  }.show()
+              }
+
+              private fun toggleLock(pkg: String) {
+                  val s = lockedSet()
+                  if (!s.add(pkg)) s.remove(pkg)
+                  prefs.edit().putStringSet("locked", s).apply()
+                  adapter.notifyDataSetChanged()
+              }
+
+              private fun toggleFav(pkg: String) {
+                  val l = favs()
+                  if (!l.remove(pkg)) l.add(pkg)
+                  prefs.edit().putString("fav", l.joinToString("|")).apply()
+                  refreshApps()
+              }
+
+              private fun media(code: Int) {
+                  val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                  am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+              }
+
+              // ---------- clock / weather ----------
+              private fun updateClock() {
+                  val c = Calendar.getInstance()
+                  val h = c.get(Calendar.HOUR_OF_DAY)
+                  val m = c.get(Calendar.MINUTE)
+                  val days = arrayOf("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
+                  val mons = arrayOf("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+                  dayV.set(days[c.get(Calendar.DAY_OF_WEEK) - 1])
+                  val mw = when {
+                      m == 0 -> "hundred"
+                      m < 10 -> "oh " + words(m)
+                      else -> words(m)
+                  }
+                  val sb = StringBuilder()
+                  sb.append(c.get(Calendar.DAY_OF_MONTH)).append(' ').append(mons[c.get(Calendar.MONTH)])
+                      .append(' ').append(c.get(Calendar.YEAR)).append('\n')
+                  sb.append(words(h)).append(' ').append(mw).append('\n')
+                  sb.append(wDesc).append('\n')
+                  if (wMax != null && wMin != null) sb.append("Max ").append(wMax).append("\u00B0C, Min ").append(wMin).append("\u00B0C\n")
+                  if (wHum != null) sb.append("Humidity is ").append(wHum).append("%")
+                  infoTv.text = sb.toString().uppercase()
+                  greetTv.text = when {
+                      h < 5 -> "GOOD NIGHT"
+                      h < 12 -> "GOOD MORNING"
+                      h < 17 -> "GOOD AFTERNOON"
+                      h < 21 -> "GOOD EVENING"
+                      else -> "GOOD NIGHT"
+                  }
+                  if (System.currentTimeMillis() - weatherAt > 30 * 60 * 1000L) {
+                      weatherAt = System.currentTimeMillis()
+                      fetchWeather()
+                  }
+              }
+
+              private fun updateLock() {
+                  val c = Calendar.getInstance()
+                  val bi = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                  val lv = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                  val sc = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                  val pct = if (lv >= 0 && sc > 0) lv * 100 / sc else 0
+                  lockBat.text = "\u25AE $pct%"
+                  lockTime.set(String.format(Locale.US, "%02d:%02d", c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE)))
+                  val days = arrayOf("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
+                  val mons = arrayOf("JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST",
+                      "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER")
+                  lockDate.set(days[c.get(Calendar.DAY_OF_WEEK) - 1] + ", " +
+                      String.format(Locale.US, "%02d", c.get(Calendar.DAY_OF_MONTH)) + " " + mons[c.get(Calendar.MONTH)])
+              }
+
+              private fun codeText(c: Int): String = when (c) {
+                  0 -> "Clear sky"
+                  1, 2 -> "Few clouds"
+                  3 -> "Overcast"
+                  45, 48 -> "Fog"
+                  in 51..57 -> "Drizzle"
+                  in 61..67 -> "Rain"
+                  in 71..77 -> "Snow"
+                  in 80..82 -> "Showers"
+                  in 95..99 -> "Thunderstorm"
+                  else -> "--"
+              }
+
+              private fun fetchWeather() {
+                  thread {
+                      try {
+                          val u = URL("https://api.open-meteo.com/v1/forecast?latitude=22.42&longitude=71.19" +
+                              "&current=temperature_2m,relative_humidity_2m,weather_code" +
+                              "&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1")
+                          val con = u.openConnection() as HttpURLConnection
+                          con.connectTimeout = 8000
+                          con.readTimeout = 8000
+                          val txt = con.inputStream.bufferedReader().readText()
+                          val j = JSONObject(txt)
+                          val cur = j.getJSONObject("current")
+                          val daily = j.getJSONObject("daily")
+                          wDesc = codeText(cur.getInt("weather_code"))
+                          wHum = cur.getInt("relative_humidity_2m")
+                          wMax = daily.getJSONArray("temperature_2m_max").getDouble(0).roundToInt()
+                          wMin = daily.getJSONArray("temperature_2m_min").getDouble(0).roundToInt()
+                          runOnUiThread { updateClock() }
+                      } catch (e: Exception) {
+                          weatherAt = 0L
+                      }
+                  }
+              }
+
+              // ---------- gestures / states ----------
+              private fun gridAtTop(): Boolean =
+                  grid.firstVisiblePosition == 0 && (grid.childCount == 0 || grid.getChildAt(0).top >= grid.paddingTop - 2)
+
+              private fun onSwipe(x0: Float, y0: Float, dx: Float, dy: Float) {
+                  val w = root.width
+                  val h = root.height
+                  val leftSwipe = dx < -dp(90) && abs(dx) > abs(dy) * 2 && x0 > w * 0.55f
+                  when (state) {
+                      S_LOCK -> {
+                          if (dy < -dp(80) && abs(dy) > abs(dx)) hideLock()
+                          else if (leftSwipe) openHoney()
+                      }
+                      S_HOME -> {
+                          if (leftSwipe) openHoney()
+                          else if (dy < -dp(100) && abs(dy) > abs(dx)) openDrawer()
+                      }
+                      S_DRAWER -> {
+                          if (dy > dp(120) && abs(dy) > abs(dx) && y0 < h * 0.45f && gridAtTop()) closeDrawer()
+                      }
+                      S_HONEY -> {
+                          if (dx > dp(90) && abs(dx) > abs(dy) * 2 && x0 < honey.left.toFloat()) closeHoney()
+                      }
+                  }
+              }
+
+              private fun showLock() {
+                  drawer.animate().cancel()
+                  home.animate().cancel()
+                  drawer.visibility = View.GONE
+                  scrim.visibility = View.GONE
+                  honey.visibility = View.GONE
+                  home.alpha = 1f
+                  home.scaleX = 1f
+                  home.scaleY = 1f
+                  updateLock()
+                  lock.animate().cancel()
+                  lock.visibility = View.VISIBLE
+                  lock.translationY = 0f
+                  lock.alpha = 1f
+                  state = S_LOCK
+              }
+
+              private fun hideLock() {
+                  state = S_HOME
+                  lock.animate().translationY(-root.height.toFloat()).alpha(0f).setDuration(450)
+                      .withEndAction { lock.visibility = View.GONE }.start()
+                  for (i in 0 until home.childCount) {
+                      val v = home.getChildAt(i)
+                      v.alpha = 0f
+                      v.translationY = dp(14).toFloat()
+                      v.animate().alpha(1f).translationY(0f).setStartDelay(150L + i * 90L).setDuration(500).start()
+                  }
+              }
+
+              private fun openDrawer() {
+                  state = S_DRAWER
+                  search.setText("")
+                  drawer.visibility = View.VISIBLE
+                  drawer.translationY = root.height.toFloat()
+                  drawer.animate().translationY(0f).setDuration(420).setInterpolator(DecelerateInterpolator()).start()
+                  home.animate().alpha(0.3f).scaleX(0.94f).scaleY(0.94f).setDuration(420).start()
+              }
+
+              private fun closeDrawer() {
+                  state = S_HOME
+                  val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                  imm.hideSoftInputFromWindow(search.windowToken, 0)
+                  drawer.animate().translationY(root.height.toFloat()).setDuration(350)
+                      .withEndAction { drawer.visibility = View.GONE }.start()
+                  home.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(350).start()
+              }
+
+              private fun openHoney() {
+                  state = S_HONEY
+                  scrim.visibility = View.VISIBLE
+                  scrim.animate().alpha(1f).setDuration(300).start()
+                  honey.visibility = View.VISIBLE
+                  honey.translationX = honeyW.toFloat()
+                  honey.animate().translationX(0f).setDuration(420).setInterpolator(DecelerateInterpolator()).start()
+                  honey.popIn()
+              }
+
+              private fun closeHoney() {
+                  state = if (lock.visibility == View.VISIBLE) S_LOCK else S_HOME
+                  scrim.animate().alpha(0f).setDuration(300).withEndAction { scrim.visibility = View.GONE }.start()
+                  honey.animate().translationX(honeyW.toFloat()).setDuration(350)
+                      .withEndAction { honey.visibility = View.GONE }.start()
+              }
+          }
+          HONEY_EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HoneyLauncher-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
